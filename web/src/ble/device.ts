@@ -8,6 +8,9 @@ import {
   DEVICE_NAME,
   INFO_UUID,
   BOARD_UUID,
+  LIVE_UUID,
+  parseLive,
+  type LiveSample,
   parseStatus,
   parseThrowResult,
   SERVICE_UUID,
@@ -17,7 +20,7 @@ import {
   type ThrowResult,
 } from './protocol';
 import { boardId, reportBoard } from './census';
-import { sendFirmware, SMP_CHAR_UUID, SMP_SERVICE_UUID, SmpClient, type SmpTransport } from './smp';
+import { sendFirmware, SMP_CHAR_UUID, SMP_SERVICE_UUID, SmpClient, SmpError, type SmpTransport } from './smp';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -37,6 +40,11 @@ export interface DiscDevice {
    * If it rejects while still connected, the disc keeps running its current firmware.
    */
   updateFirmware?(image: Uint8Array, onProgress: (p: number | 'restart') => void): Promise<void>;
+  /** The disc's log since power-on (firmware 0.4.4+). */
+  readLog?(onProgress?: (fraction: number) => void): Promise<string>;
+  /** Raw sensor readings at ~24 Hz until stopLive() (firmware 0.4.4+). Keeps the disc awake. */
+  startLive?(onSample: (s: LiveSample) => void): Promise<void>;
+  stopLive?(): Promise<void>;
   onThrow?: (r: ThrowResult) => void;
   onStatus?: (s: DeviceStatus) => void;
   onBattery?: (percent: number) => void;
@@ -111,6 +119,8 @@ export class BleDisc implements DiscDevice {
   private updating = false;
   private retrying = false;
   private smp?: SmpClient;
+  private svc?: BluetoothRemoteGATTService;
+  private live?: { ch: BluetoothRemoteGATTCharacteristic; listener: () => void };
   private lastThrowId = -1;
   /** Anonymous board id for the board count (firmware 0.4.2+). */
   private boardId?: string;
@@ -126,7 +136,9 @@ export class BleDisc implements DiscDevice {
     this.device = device;
     this.name = device.name ?? DEVICE_NAME;
     device.addEventListener('gattserverdisconnected', () => {
-      this.smp?.close('Disconnected during the update');
+      this.smp?.close(this.updating ? 'Disconnected during the update' : 'Disconnected');
+      this.smp = undefined;
+      this.live = undefined;
       // During an update the restart is expected; while retrying a connect, the drop is ours.
       if (!this.updating && !this.retrying) this.onDisconnect?.();
     });
@@ -161,6 +173,7 @@ export class BleDisc implements DiscDevice {
   private async setup(device: BluetoothDevice) {
     const server = await device.gatt!.connect();
     const svc = await server.getPrimaryService(SERVICE_UUID);
+    this.svc = svc;
 
     const thr = await svc.getCharacteristic(THROW_UUID);
     // The latest throw is readable; remember its id so it is not reported as new. Read before
@@ -277,25 +290,7 @@ export class BleDisc implements DiscDevice {
     if (this.updating || this.downloading) throw new Error('The disc is busy');
     this.updating = true;
     try {
-      // Opening the update service can hit the same Android hiccup as connecting: reconnect and retry.
-      let ch: BluetoothRemoteGATTCharacteristic | undefined;
-      for (let i = 1; !ch; i++) {
-        try {
-          if (!device.gatt.connected) await this.setupWithRetry(device);
-          ch = await (await device.gatt.getPrimaryService(SMP_SERVICE_UUID)).getCharacteristic(SMP_CHAR_UUID);
-        } catch (e) {
-          if (i >= 3) throw e;
-          console.warn(`opening the update service failed (attempt ${i}), retrying`, e);
-          await sleep(500 * i);
-        }
-      }
-      const transport: SmpTransport = { write: (d) => ch.writeValueWithoutResponse(d as BufferSource) };
-      const smp = (this.smp = new SmpClient(transport));
-      ch.addEventListener('characteristicvaluechanged', () => {
-        const v = ch.value!;
-        transport.onData?.(new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)));
-      });
-      await ch.startNotifications();
+      const smp = await this.smpClient();
       const gone = new Promise<void>((r) => device.addEventListener('gattserverdisconnected', () => r(), { once: true }));
 
       await sendFirmware(smp, image, onProgress);
@@ -320,6 +315,75 @@ export class BleDisc implements DiscDevice {
       this.smp = undefined;
       if (!device.gatt?.connected) this.onDisconnect?.();
     }
+  }
+
+  /** The mcumgr (SMP) channel, opened on first use and kept for the connection. */
+  private async smpClient(): Promise<SmpClient> {
+    const device = this.device;
+    if (!device?.gatt) throw new Error('Not connected');
+    if (this.smp && device.gatt.connected) return this.smp;
+    // Opening the update service can hit the same Android hiccup as connecting: reconnect and retry.
+    let ch: BluetoothRemoteGATTCharacteristic | undefined;
+    for (let i = 1; !ch; i++) {
+      try {
+        if (!device.gatt.connected) await this.setupWithRetry(device);
+        ch = await (await device.gatt.getPrimaryService(SMP_SERVICE_UUID)).getCharacteristic(SMP_CHAR_UUID);
+      } catch (e) {
+        if (i >= 3) throw e;
+        console.warn(`opening the update service failed (attempt ${i}), retrying`, e);
+        await sleep(500 * i);
+      }
+    }
+    const c = ch;
+    const transport: SmpTransport = { write: (d) => c.writeValueWithoutResponse(d as BufferSource) };
+    const smp = new SmpClient(transport);
+    c.addEventListener('characteristicvaluechanged', () => {
+      const v = c.value!;
+      transport.onData?.(new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)));
+    });
+    await c.startNotifications();
+    this.smp = smp;
+    return smp;
+  }
+
+  async readLog(onProgress?: (fraction: number) => void): Promise<string> {
+    if (this.updating) throw new Error('The disc is busy');
+    try {
+      const smp = await this.smpClient();
+      const bytes = await smp.download('/log/log.txt', (got, total) => onProgress?.(total ? got / total : 1));
+      return new TextDecoder().decode(bytes);
+    } catch (e) {
+      if (e instanceof SmpError && e.group === undefined && e.rc === 8) throw new Error('This firmware has no log over Bluetooth: it needs 0.4.4 or later');
+      throw e;
+    }
+  }
+
+  async startLive(onSample: (s: LiveSample) => void): Promise<void> {
+    if (this.live) await this.stopLive();
+    let ch: BluetoothRemoteGATTCharacteristic;
+    try {
+      ch = await this.svc!.getCharacteristic(LIVE_UUID);
+    } catch {
+      throw new Error('This firmware has no live sensor view: it needs 0.4.4 or later');
+    }
+    const listener = () => {
+      try {
+        onSample(parseLive(ch.value!));
+      } catch (e) {
+        console.warn(e);
+      }
+    };
+    ch.addEventListener('characteristicvaluechanged', listener);
+    this.live = { ch, listener };
+    await ch.startNotifications();
+  }
+
+  async stopLive(): Promise<void> {
+    const live = this.live;
+    this.live = undefined;
+    if (!live) return;
+    live.ch.removeEventListener('characteristicvaluechanged', live.listener);
+    if (this.device?.gatt?.connected) await live.ch.stopNotifications().catch(() => undefined);
   }
 
   async identify() {

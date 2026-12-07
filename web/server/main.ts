@@ -8,7 +8,7 @@
  * with DISCYBOI_ALIASES (hosts that 308-redirect to it, comma separated).
  * Backs the database up once a day to <db dir>/backups/, keeping the last 7 (see backup.ts).
  */
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { scheduleBackups } from './backup';
 import { Db, type StoredThrow, type User } from './db';
@@ -431,6 +431,32 @@ async function staticFile(path: string, root = DIST, search = ''): Promise<Respo
   return new Response(f, { headers: { 'Cache-Control': cache, ...SEC_HEADERS } });
 }
 
+/** Signed images release.sh has published, newest first, for the debug page's firmware list. */
+const firmwareSums = new Map<string, string>(); // "file:mtime" -> sha256
+async function firmwareIndex(): Promise<Response> {
+  const list: { version: string; file: string; size: number; sha256: string; date: number }[] = [];
+  const files = existsSync(FIRMWARE) ? readdirSync(FIRMWARE) : [];
+  for (const file of files) {
+    const m = /^discyboi-(\d+\.\d+\.\d+)-([0-9a-f]{7,40})\.bin$/.exec(file);
+    if (!m) continue;
+    const st = statSync(join(FIRMWARE, file));
+    const key = `${file}:${st.mtimeMs}`;
+    let sha256 = firmwareSums.get(key);
+    if (!sha256) {
+      sha256 = new Bun.CryptoHasher('sha256').update(await Bun.file(join(FIRMWARE, file)).arrayBuffer()).digest('hex');
+      firmwareSums.set(key, sha256);
+    }
+    list.push({ version: `${m[1]}+${m[2]}`, file, size: st.size, sha256, date: Math.round(st.mtimeMs) });
+  }
+  const num = (v: string) => v.split('+')[0].split('.').map(Number);
+  list.sort((a, b) => {
+    const x = num(a.version), y = num(b.version);
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return y[i] - x[i];
+    return b.date - a.date;
+  });
+  return new Response(JSON.stringify(list), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache', ...SEC_HEADERS } });
+}
+
 const server = Bun.serve({
   port: PORT,
   hostname: env.HOST ?? '0.0.0.0',
@@ -442,6 +468,7 @@ const server = Bun.serve({
     try {
       if (path.startsWith('/api/')) return await api(req, srv, path);
       if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed', { status: 405 });
+      if (path === '/firmware/index.json') return await firmwareIndex();
       if (path.startsWith('/firmware/')) return await staticFile(path.slice('/firmware'.length), FIRMWARE);
       // The app moved from / to /lab/ when the landing page arrived: keep old links and bookmarks working.
       if (path === '/throws' || path === '/throws.html') return redirect(`/lab/throws.html${url.search}`);

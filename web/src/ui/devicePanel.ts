@@ -6,7 +6,7 @@ import { h } from './dom';
 import { keepAwake } from './wakeLock';
 
 /** /firmware/manifest.json: the firmware the site offers (written by firmware/release.sh). */
-interface FirmwareManifest {
+export interface FirmwareManifest {
   version: string;
   file: string;
   size: number;
@@ -33,6 +33,8 @@ export class DevicePanel {
   private updating?: string;
   private status?: DeviceStatus;
   private battery?: number;
+  /** Called after every change of connection, status or update progress. */
+  onChange?: () => void;
 
   constructor(private fake: boolean, private onThrow: (r: ThrowResult) => void, private toast: (msg: string, kind?: 'err') => void) {
     this.chip = h('span.chip', { title: 'Disc status' }, 'no disc');
@@ -118,37 +120,77 @@ export class DevicePanel {
     }
   }
 
-  private async updateFirmware() {
-    const dev = this.dev, m = this.offer;
-    if (!dev?.updateFirmware || !m || this.updating) return;
-    const mv = this.status?.batteryMv;
-    if (mv !== undefined && mv < UPDATE_MIN_MV) {
-      this.toast(`Battery too low for a firmware update (${(mv / 1000).toFixed(2)} V). Fit a fresh cell first.`, 'err');
-      return;
-    }
-    const from = dev.firmware ?? 'older than 0.2.0';
-    if (!confirm(`Update the disc's firmware?\n\n${from}  →  ${m.version}\n\nThis takes a minute or two. Keep the disc still and close by, and leave this page open. If anything goes wrong, the disc keeps its current firmware.`)) return;
-    this.updating = 'Fetching…';
-    this.render();
-    try {
+  /** The connected disc, if any. */
+  get device(): DiscDevice | undefined {
+    return this.dev;
+  }
+  get deviceStatus(): DeviceStatus | undefined {
+    return this.status;
+  }
+  /** What an update is doing right now ("Updating 40%"), if one runs. */
+  get updateProgress(): string | undefined {
+    return this.updating;
+  }
+
+  private updateFirmware() {
+    if (this.offer) void this.installPublished(this.offer);
+  }
+
+  /** Fetches a published image (see /firmware/index.json), checks it and installs it. */
+  installPublished(m: FirmwareManifest): Promise<boolean> {
+    return this.install(m.version, async () => {
       const res = await fetch(`/firmware/${m.file}`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`could not fetch the firmware (${res.status})`);
       const buf = await res.arrayBuffer();
       if (buf.byteLength !== m.size || hex(await crypto.subtle.digest('SHA-256', buf)) !== m.sha256) throw new Error('the downloaded firmware is damaged');
       const image = new Uint8Array(buf);
       if (parseImage(image).version !== m.version.split('+')[0]) throw new Error('the published firmware does not match its description');
+      return image;
+    });
+  }
+
+  /** Installs a signed image from a local file (zephyr.signed.bin). The disc only boots images signed with its key. */
+  installFile(image: Uint8Array): Promise<boolean> {
+    const version = parseImage(image).version; // throws on something that isn't an image
+    return this.install(version, async () => image, true);
+  }
+
+  /** Resolves true when the disc came back running `version` (its number, for a local file). */
+  private async install(version: string, getImage: () => Promise<Uint8Array>, local = false): Promise<boolean> {
+    const dev = this.dev;
+    if (!dev?.updateFirmware || this.updating) return false;
+    const mv = this.status?.batteryMv;
+    if (mv !== undefined && mv < UPDATE_MIN_MV) {
+      this.toast(`Battery too low for a firmware update (${(mv / 1000).toFixed(2)} V). Fit a fresh cell first.`, 'err');
+      return false;
+    }
+    const from = dev.firmware ?? 'older than 0.2.0';
+    const older = compareVersions(dev.firmware, version) > 0;
+    const note = local
+      ? '\n\nThe disc only starts firmware signed with its key; anything else it refuses and keeps its current firmware.'
+      : older
+        ? '\n\nThis is an older version than the disc has. It may lack features the site uses.'
+        : '';
+    if (!confirm(`Install firmware on the disc?\n\n${from}  →  ${version}${note}\n\nThis takes a minute or two. Keep the disc still and close by, and leave this page open. If anything goes wrong, the disc keeps its current firmware.`)) return false;
+    this.updating = 'Fetching…';
+    this.render();
+    try {
+      const image = await getImage();
       await dev.updateFirmware(image, (p) => {
         this.updating = p === 'restart' ? 'Restarting…' : `Updating ${Math.round(p * 100)}%`;
         this.render();
       });
-      if (dev.firmware === m.version) {
-        this.offer = undefined;
-        this.toast(`Firmware updated to ${m.version}`);
-      } else {
-        this.toast(`The disc came back with firmware ${dev.firmware ?? 'unknown'}: the new one did not start, so it went back to the old one.`, 'err');
-      }
+      const now = dev.firmware ?? '';
+      const ok = local ? now.split('+')[0] === version.split('+')[0] : now === version;
+      if (ok) this.toast(`Firmware ${now} installed`);
+      else this.toast(`The disc came back with firmware ${now || 'unknown'}: the new one did not start, so it went back to the old one.`, 'err');
+      // Offer the site's firmware again only if the disc is now behind it.
+      this.offer = undefined;
+      void this.checkForUpdate(dev);
+      return ok;
     } catch (e) {
       this.toast(`Firmware update failed: ${e instanceof Error ? e.message : String(e)}`, 'err');
+      return false;
     } finally {
       this.updating = undefined;
       this.render();
@@ -161,6 +203,7 @@ export class DevicePanel {
   }
 
   private render() {
+    this.onChange?.();
     const on = !!this.dev;
     keepAwake(on);
     this.btn.textContent = on ? 'Disconnect' : this.fake ? 'Connect fake disc' : 'Connect disc';

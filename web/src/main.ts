@@ -146,11 +146,21 @@ const tracesSeg = segmented<'off' | 'on'>(
     refreshGhosts();
   },
 );
+const remoteSeg = segmented<'off' | 'on'>(
+  [{ id: 'off', label: 'Off' }, { id: 'on', label: 'Play', title: 'Fly each throw from your other devices as it arrives' }],
+  settings.playRemote ? 'on' : 'off',
+  (v) => {
+    settings.playRemote = v === 'on';
+    saveSettings(settings);
+  },
+);
 const settingsCard = section('Settings',
   h('div.setrow', {}, h('span', {}, 'Units'), unitsSeg.el),
   h('div.setrow', {}, h('span', { title: 'Every throw since New session, drawn faintly behind the current one' }, 'Session traces'), tracesSeg.el),
+  h('div.setrow', {}, h('span', { title: 'Signed in: throws recorded on your phone fly here too, e.g. on a laptop or TV' }, 'Other devices'), remoteSeg.el),
   h('div.setrow', {}, h('span', {}, 'Board mount'), mountSeg.el),
   basket.el,
+  h('a.debuglink', { href: `./debug.html${fake ? '?fake=1' : ''}`, title: 'Firmware versions, live sensor readings, the disc log' }, 'Disc debug →'),
 );
 
 // Playback bar
@@ -255,6 +265,22 @@ function replay(r: ThrowRecord) {
   play(flight, r.disc, r.params);
   if (settings.sessionTraces) refreshGhosts(); // the replayed throw is drawn in full, not as a trace
 }
+
+/** Only throws this recent are flown on arrival: an offline phone catching up, or a browser's
+ * old history being uploaded into the account, shouldn't start a replay of something stale. */
+const REMOTE_FRESH_MS = 10 * 60_000;
+
+// A throw from the account's other devices (say, the phone at the tee while this is on a TV).
+store.onArrive = (recs) => {
+  if (!settings.playRemote) return;
+  const r = recs.filter((t) => !t.noSim && Date.now() - t.ts < REMOTE_FRESH_MS).sort((a, b) => b.ts - a.ts)[0];
+  if (!r) return;
+  history.selected = r.id;
+  history.render();
+  replay(r);
+  if (innerWidth <= 760) document.body.classList.add('hide-left');
+  toast(`New throw: ${styleName(r.params.style)}, ${fmtSpeed(r.params.speed, settings.units)}, ${Math.round(r.params.spinRpm)} rpm`);
+};
 
 /** Most session traces drawn at once; older ones are left out. */
 const MAX_TRACES = 60;

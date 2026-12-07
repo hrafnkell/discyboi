@@ -1,0 +1,35 @@
+/* Disc debug page. Builds on style.css and throws/throws.css (page layout, cards, buttons). */
+.dwrap { display: flex; flex-direction: column; gap: 12px; max-width: 900px; margin: 0 auto; padding: 68px 16px 40px; }
+.dwrap .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.dwrap p.muted { margin: 0 0 8px; }
+.dwrap button:disabled { opacity: 0.4; cursor: default; }
+
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.kv p { grid-column: 1 / -1; margin: 0; }
+
+.fwtable { width: 100%; border-collapse: collapse; }
+.fwtable td { padding: 6px 4px; border-top: 1px solid var(--line); white-space: nowrap; }
+.fwtable tr.on td { background: rgba(82, 211, 154, 0.08); }
+.fwtable td.right { text-align: right; }
+.fwtable .tag { font-size: 11px; color: var(--bg); background: var(--accent); border-radius: 999px; padding: 0 6px; margin-left: 6px; }
+
+.livechart { display: block; width: 100%; height: 220px; background: rgba(0, 0, 0, 0.25); border-radius: 10px; margin: 4px 0 8px; }
+.livetable { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+.livetable th, .livetable td { padding: 3px 6px; text-align: right; }
+.livetable th:first-child { text-align: left; color: var(--muted); font-weight: 500; }
+.livetable thead th { color: var(--muted); font-weight: 500; }
+.livetable tfoot td { text-align: left; padding-top: 8px; white-space: normal; }
+
+pre.log {
+  max-height: 420px; overflow: auto; margin: 0; padding: 10px; border-radius: 10px;
+  background: rgba(0, 0, 0, 0.35); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .fwtable td:nth-child(2) { display: none; }
+  .livetable { font-size: 12px; }
+  .livetable th, .livetable td { padding: 3px 3px; }
+  .livetable tr > :nth-child(5) { display: none; } /* the |magnitude| column */
+}

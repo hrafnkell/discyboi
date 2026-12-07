@@ -12,6 +12,8 @@ export const DATA_UUID = uuid(5);
 export const INFO_UUID = uuid(6);
 /** The chip's factory-unique ID, 8 bytes (firmware 0.4.2+). */
 export const BOARD_UUID = uuid(7);
+/** Live sensor samples at ~24 Hz while subscribed (firmware 0.4.4+). */
+export const LIVE_UUID = uuid(8);
 export const DEVICE_NAME = 'discyboi';
 
 export const CTRL_DOWNLOAD = 0x01;
@@ -181,4 +183,29 @@ export class CaptureAssembler {
     }
     return undefined;
   }
+}
+
+/** One live sample (Live characteristic, 44 bytes), in units. */
+export interface LiveSample {
+  state: DeviceState;
+  gyro: number[]; // centre IMU, dps
+  acc: number[]; // centre IMU low-g, g
+  hg: number[]; // centre IMU high-g, g
+  rimAcc: number[]; // rim IMU low-g, g
+  rimHg: number[]; // rim IMU high-g, g
+}
+export const LIVE_SIZE = 44;
+
+export function parseLive(dv: DataView): LiveSample {
+  if (dv.byteLength < LIVE_SIZE || dv.getUint8(0) !== 1) throw new Error('Unknown live sample format');
+  const gs = dv.getFloat32(32, true), as = dv.getFloat32(36, true), hs = dv.getFloat32(40, true);
+  const vec = (off: number, k: number) => [0, 1, 2].map((i) => dv.getInt16(off + 2 * i, true) * k);
+  return {
+    state: STATE_NAMES[dv.getUint8(1)] ?? 'unknown',
+    gyro: vec(2, gs),
+    acc: vec(8, as),
+    hg: vec(14, hs),
+    rimAcc: vec(20, as),
+    rimHg: vec(26, hs),
+  };
 }

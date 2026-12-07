@@ -180,8 +180,8 @@ export function compareVersions(a: string | undefined, b: string | undefined): n
 
 // ---------------------------------------------------------------- SMP client
 const OP_READ = 0, OP_WRITE = 2;
-const GROUP_OS = 0, GROUP_IMAGE = 1;
-const ID_RESET = 5, ID_IMAGE_STATE = 0, ID_IMAGE_UPLOAD = 1;
+const GROUP_OS = 0, GROUP_IMAGE = 1, GROUP_FS = 8;
+const ID_RESET = 5, ID_IMAGE_STATE = 0, ID_IMAGE_UPLOAD = 1, ID_FS_FILE = 0;
 
 /** Smallest packet every BLE link carries (ATT MTU 23), and the most the disc's MTU of 247 allows. */
 const FRAGMENT_MIN = 20, FRAGMENT_MAX = 244;
@@ -192,6 +192,13 @@ const RC_TEXT: Record<number, string> = {
   1: 'unknown error', 2: 'out of memory', 3: 'invalid value', 4: 'timeout', 5: 'no entry', 6: 'bad state',
   7: 'response too large', 8: 'not supported', 9: 'corrupt', 10: 'busy',
 };
+
+/** A request the disc answered with an error code. Without `group`, rc is a general mcumgr code (8: not supported). */
+export class SmpError extends Error {
+  constructor(message: string, readonly rc: number, readonly group?: number) {
+    super(message);
+  }
+}
 
 export interface SmpTransport {
   /** One write without response. The value fits the link if it is no longer than the client's fragment size. */
@@ -281,7 +288,11 @@ export class SmpClient {
       const rsp = await answer;
       const err = rsp.err as Fields | undefined;
       const rc = typeof rsp.rc === 'number' ? rsp.rc : err && typeof err.rc === 'number' ? err.rc : 0;
-      if (rc !== 0) throw new Error(`The disc refused (${RC_TEXT[rc] ?? 'error'} ${rc})`);
+      if (rc !== 0) {
+        const group = err && typeof err.group === 'number' ? err.group : undefined;
+        // Errors from a command group (err.group) have that group's own codes.
+        throw new SmpError(group === undefined ? `The disc refused (${RC_TEXT[rc] ?? 'error'} ${rc})` : `The disc refused (group ${group} error ${rc})`, rc, group);
+      }
       return rsp;
     } finally {
       clearTimeout(timer);
@@ -336,6 +347,30 @@ export class SmpClient {
   /** Marks an uploaded image to be tried on the next boot (MCUboot goes back if it isn't confirmed). */
   async test(hash: Uint8Array): Promise<ImageSlot[]> {
     return this.slots(await this.request(OP_WRITE, GROUP_IMAGE, ID_IMAGE_STATE, { hash, confirm: false }));
+  }
+
+  /** Downloads a file from the disc's file system (mcumgr fs group), e.g. the log at /log/log.txt. */
+  async download(name: string, onProgress?: (got: number, total: number) => void): Promise<Uint8Array> {
+    let total = -1;
+    const parts: Uint8Array[] = [];
+    let off = 0;
+    while (total < 0 || off < total) {
+      const rsp = await this.request(OP_READ, GROUP_FS, ID_FS_FILE, { name, off });
+      if (typeof rsp.len === 'number') total = rsp.len;
+      if (total < 0) throw new Error('The disc did not say how long the file is');
+      const data = rsp.data instanceof Uint8Array ? rsp.data : new Uint8Array(0);
+      if (data.length === 0 && off < total) throw new Error('The download is not advancing');
+      parts.push(data);
+      off += data.length;
+      onProgress?.(Math.min(off, total), total);
+    }
+    const out = new Uint8Array(off);
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
   }
 
   /** Restarts the disc. It may drop the link before answering, which is fine. */

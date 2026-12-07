@@ -202,8 +202,9 @@
 probe-rs download --chip nRF54L15 --binary-format hex discyboi-full.hex
 probe-rs reset --chip nRF54L15</pre>
           </li>
-          <li>The green LED blinks <b>3 times</b>: both motion sensors answered. Ten fast blinks means one didn't: check its solder joints.</li>
+          <li>The green LED blinks <b>3 times</b>: both motion sensors answered. Ten fast blinks means one didn't: check its solder joints. The <a href="../lab/debug.html">disc debug page</a> shows which one (<b>Log</b>, firmware 0.4.4+), even with the probe unplugged.</li>
           <li>Unplug the probe, remove the wires, put a CR2032 in and open the <a href="../lab/">lab</a> in Chrome or Edge. <b>Connect disc</b> finds it as <i>discyboi</i>.</li>
+          <li>To check the sensors, open the <a href="../lab/debug.html">disc debug page</a>, connect and start <b>Live sensors</b>: lying still, both accelerometers read about 1&nbsp;g.</li>
         </ol>
         <p class="note">
           <strong>From here on, updates are over Bluetooth.</strong> When there's newer firmware, the lab shows <b>Update firmware</b> next to the

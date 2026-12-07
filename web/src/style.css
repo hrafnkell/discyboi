@@ -267,3 +267,5 @@ body.hide-left .throwline { display: flex; }
   .topbar .brand { font-size: 0; gap: 0; } /* logo only */
   .topbar .navlink { padding: 6px 8px; }
 }
+.debuglink { display: inline-block; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.debuglink:hover { color: var(--text); }

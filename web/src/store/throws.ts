@@ -30,6 +30,8 @@ export interface Settings {
   basketDist: number;
   /** Flight lab: draw the path of every throw in the current session. */
   sessionTraces: boolean;
+  /** Flight lab: fly throws made on the account's other devices as they arrive. */
+  playRemote: boolean;
 }
 
 const KEY = 'discyboi.throws.v1';
@@ -81,6 +83,9 @@ export class ThrowStore {
   onAuthLost?: () => void;
   /** The account's shared settings arrived (after signing in, or changed on another device). */
   onPrefs?: (p: Prefs) => void;
+  /** Throws this tab hadn't seen arrived over the event stream: thrown on another device or tab.
+   * (This tab's own throws come back too, but they're already in the list, so they don't count.) */
+  onArrive?: (recs: ThrowRecord[]) => void;
 
   constructor() {
     this.items = this.loadLocal();
@@ -183,11 +188,15 @@ export class ThrowStore {
         return;
       }
       if (ev.op === 'prefs') return this.onPrefs?.(ev.prefs);
-      if (ev.op === 'put') for (const r of ev.throws) this.applyLocal({ t: 'put', rec: r });
-      else if (ev.op === 'del') for (const id of ev.ids) this.applyLocal({ t: 'del', id });
+      let arrived: ThrowRecord[] = [];
+      if (ev.op === 'put') {
+        arrived = ev.throws.filter((r) => !this.items.some((t) => t.id === r.id));
+        for (const r of ev.throws) this.applyLocal({ t: 'put', rec: r });
+      } else if (ev.op === 'del') for (const id of ev.ids) this.applyLocal({ t: 'del', id });
       else this.applyLocal({ t: 'clear' });
       if (this.sync === 'offline') this.setSync(this.pending().length ? 'pending' : 'synced');
       this.onChange?.('change');
+      if (arrived.length) this.onArrive?.(arrived);
     };
   }
 
@@ -357,7 +366,7 @@ export class ThrowStore {
   }
 }
 
-export const DEFAULT_SETTINGS: Settings = { hand: 'R', mount: 'faceUp', units: 'metric', basketDist: 100, sessionTraces: false };
+export const DEFAULT_SETTINGS: Settings = { hand: 'R', mount: 'faceUp', units: 'metric', basketDist: 100, sessionTraces: false, playRemote: true };
 
 // The practice session's start lives with the throws page's view state; both pages read and set it.
 const SESSION_KEY = 'discyboi.historyui.v1';

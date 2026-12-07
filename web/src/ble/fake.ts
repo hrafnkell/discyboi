@@ -13,6 +13,7 @@ import {
   parseStatus,
   parseThrowResult,
   type DeviceStatus,
+  type LiveSample,
   type ThrowResult,
 } from './protocol';
 
@@ -32,6 +33,7 @@ export class FakeDisc implements DiscDevice {
   private timer?: ReturnType<typeof setInterval>;
   private id = 1;
   private battery = 4050;
+  private liveTimer?: ReturnType<typeof setInterval>;
 
   constructor(private intervalMs = 9000) {}
 
@@ -44,10 +46,37 @@ export class FakeDisc implements DiscDevice {
 
   disconnect() {
     clearInterval(this.timer);
+    clearInterval(this.liveTimer);
     this.onDisconnect?.();
   }
 
   async identify() {}
+
+  /** A disc lying face up and slowly wobbling, plus sensor noise. */
+  async startLive(onSample: (s: LiveSample) => void) {
+    clearInterval(this.liveTimer);
+    const t0 = performance.now();
+    const n = (k: number) => gauss() * k;
+    this.liveTimer = setInterval(() => {
+      const t = (performance.now() - t0) / 1000;
+      const tilt = 0.15 * Math.sin(t * 1.3);
+      const acc = [Math.sin(tilt) + n(0.01), n(0.01), Math.cos(tilt) + n(0.01)];
+      onSample({ state: 'armed', gyro: [n(1.5) + 11 * Math.cos(t * 1.3), n(1.5), n(1.5)], acc, hg: acc.map((v) => v + n(0.3)), rimAcc: acc.map((v) => v + n(0.012)), rimHg: acc.map((v) => v + n(0.3)) });
+    }, 1000 / 24);
+  }
+
+  async stopLive() {
+    clearInterval(this.liveTimer);
+  }
+
+  async readLog() {
+    return [
+      '[00:00:00.004,000] <inf> main: discyboi firmware ' + this.firmware,
+      '[00:00:00.005,000] <inf> battery: battery 3010 mV (100%)',
+      '[00:00:00.031,000] <inf> capture: IMUs up, rim radius 9.0 mm',
+      '[00:00:12.481,000] <inf> ble: connected',
+    ].join('\n') + '\n';
+  }
 
   /** Emit one plausible right-handed backhand throw (board face up, so spin is negative). */
   throwNow() {
