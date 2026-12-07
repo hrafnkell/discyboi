@@ -86,6 +86,14 @@ probe-rs read --chip nRF54L15 b8 0x20000010 4096 | xxd -r -p | strings
 ```
 
 
+**Log over Bluetooth:** the disc also keeps its log in RAM (`src/ramlog.c`): the first 4 KB since power-on, so the boot lines stay, and the most recent 12 KB. It's served as the file `/log/log.txt` through mcumgr's file group, over the same SMP service as updates:
+
+- **The lab:** the disc debug page (`/lab/debug.html`), **Read log**.
+- **nRF Connect Device Manager:** connect to `discyboi`, open the Files tab and download `/log/log.txt`.
+- **mcumgr:** `mcumgr --conntype ble --connstring peer_name=discyboi fs download /log/log.txt log.txt`.
+
+Nothing is written to flash, so the log covers the current power-on only: a reset, an update or a battery change clears it. While a download runs, new lines skip the file (they still go to RTT). The file is read-only.
+
 ### Updates over Bluetooth
 
 Once MCUboot is on the board, the app is updated over Bluetooth and the debug leads aren't needed. The firmware runs the mcumgr SMP service next to the discyboi service.
@@ -170,6 +178,7 @@ The device advertises as `discyboi` (connectable, ~0.5 s interval) with the stan
 | Data | `6d2b0005-…` | notify | Raw capture download |
 | Info | `6d2b0006-…` | read | Firmware version as text, `0.2.0+<git commit>` (`-dirty` if built from uncommitted changes) |
 | Board | `6d2b0007-…` | read | The chip's factory-unique ID, 8 bytes (0.4.2+). The lab hashes it into an anonymous id for the board count |
+| Live | `6d2b0008-…` | notify | Raw readings while subscribed, about 24 a second (0.4.4+): u8 version (1), u8 state, one 30-byte sample, then the gyro, low-g and high-g scales as floats (44 bytes). Keeps the IMUs at 960 Hz; the lab's debug page shows it |
 
 **Throw result**
 

@@ -7,6 +7,8 @@
  *   Control ...0004  write          1 byte opcode (see enum ctrl_op)
  *   Data    ...0005  notify         raw capture download (see send_capture())
  *   Info    ...0006  read           firmware version string, "0.2.0+<git commit>"
+ *   Board   ...0007  read           the chip's factory ID (8 bytes)
+ *   Live    ...0008  notify         struct live (44 bytes) at ~24 Hz while subscribed
  */
 #include <app_version.h>
 #include <zephyr/bluetooth/bluetooth.h>
@@ -32,6 +34,7 @@ static const struct bt_uuid_128 uuid_ctrl = BT_UUID_INIT_128(UUID_DISCY(4));
 static const struct bt_uuid_128 uuid_data = BT_UUID_INIT_128(UUID_DISCY(5));
 static const struct bt_uuid_128 uuid_info = BT_UUID_INIT_128(UUID_DISCY(6));
 static const struct bt_uuid_128 uuid_board = BT_UUID_INIT_128(UUID_DISCY(7));
+static const struct bt_uuid_128 uuid_live = BT_UUID_INIT_128(UUID_DISCY(8));
 
 /* build.sh writes build_id.h with the git commit the image was built from. */
 #if __has_include("build_id.h")
@@ -99,6 +102,21 @@ struct status {
 	uint16_t battery_mv;
 	uint32_t throws;
 } __packed;
+
+/* Live: the latest raw sample with the scales to turn it into units. */
+struct live {
+	uint8_t version;        /* 1 */
+	uint8_t state;          /* enum capture_state */
+	struct sample s;
+	float gyro_dps_per_lsb;
+	float acc_g_per_lsb;
+	float hg_g_per_lsb;
+} __packed;
+
+static void live_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
+{
+	capture_set_live(value == BT_GATT_CCC_NOTIFY);
+}
 
 static struct throw_result last_result;
 static struct bt_conn *current;
@@ -175,12 +193,58 @@ BT_GATT_SERVICE_DEFINE(discy_svc,
 			       NULL),
 	BT_GATT_CHARACTERISTIC(&uuid_board.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ, read_board_id,
 			       NULL, NULL),
+	BT_GATT_CHARACTERISTIC(&uuid_live.uuid, BT_GATT_CHRC_NOTIFY, BT_GATT_PERM_NONE, NULL, NULL,
+			       NULL),
+	BT_GATT_CCC(live_ccc_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
 );
 
 /* Attribute indices in discy_svc.attrs */
 #define ATTR_THROW  2
 #define ATTR_STATUS 5
 #define ATTR_DATA   10
+#define ATTR_LIVE   17
+
+static struct live live_pkt;
+static struct k_spinlock live_lock;
+static K_SEM_DEFINE(live_sem, 0, 1);
+
+void ble_publish_live(const struct sample *s, enum capture_state state)
+{
+	k_spinlock_key_t key = k_spin_lock(&live_lock);
+
+	live_pkt = (struct live){
+		.version = 1,
+		.state = state,
+		.s = *s,
+		.gyro_dps_per_lsb = IMU_GYRO_DPS_PER_LSB,
+		.acc_g_per_lsb = IMU_ACC_G_PER_LSB,
+		.hg_g_per_lsb = IMU_HG_G_PER_LSB,
+	};
+	k_spin_unlock(&live_lock, key);
+	k_sem_give(&live_sem);
+}
+
+/* Notifying can wait for TX buffers; the sampler must not, so it hands samples over here. */
+static void live_thread(void *a, void *b, void *c)
+{
+	while (true) {
+		k_sem_take(&live_sem, K_FOREVER);
+		struct bt_conn *conn = current ? bt_conn_ref(current) : NULL;
+
+		if (!conn) {
+			continue;
+		}
+		k_spinlock_key_t key = k_spin_lock(&live_lock);
+		struct live pkt = live_pkt;
+
+		k_spin_unlock(&live_lock, key);
+		if (bt_gatt_is_subscribed(conn, &discy_svc.attrs[ATTR_LIVE], BT_GATT_CCC_NOTIFY)) {
+			bt_gatt_notify(conn, &discy_svc.attrs[ATTR_LIVE], &pkt, sizeof(pkt));
+		}
+		bt_conn_unref(conn);
+	}
+}
+K_THREAD_DEFINE(live_tid, 1024, live_thread, NULL, NULL, NULL, K_PRIO_PREEMPT(9), 0, 0);
 
 void ble_publish_result(const struct throw_result *r)
 {
@@ -349,6 +413,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	LOG_INF("disconnected (0x%02x)", reason);
 	k_work_cancel_delayable(&link_upgrade);
 	atomic_set(&abort_dl, 1);
+	capture_set_live(false);
 	if (current) {
 		bt_conn_unref(current);
 		current = NULL;
@@ -372,6 +437,10 @@ int ble_init(void)
 
 	if (err) {
 		return err;
+	}
+	if (bt_uuid_cmp(discy_svc.attrs[ATTR_LIVE].uuid, &uuid_live.uuid) ||
+	    bt_uuid_cmp(discy_svc.attrs[ATTR_DATA].uuid, &uuid_data.uuid)) {
+		LOG_ERR("ATTR_ indices don't match discy_svc");
 	}
 	k_work_submit(&adv_work);
 	return 0;

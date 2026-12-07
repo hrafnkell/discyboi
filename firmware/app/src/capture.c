@@ -64,6 +64,9 @@ static atomic_t locked;
  * a download has been and gone, or when the next pull starts. */
 #define RAW_HOLD_MS 2000
 static atomic_t hold_until_ms;
+/* Live view (the web app's debug page): stay at 960 Hz and send every LIVE_EVERY-th sample. */
+static atomic_t live_on;
+#define LIVE_EVERY (IMU_ACTIVE_HZ / 24)
 static uint32_t throws;
 static volatile enum capture_state state = CAP_IDLE;
 
@@ -172,6 +175,7 @@ static void sampler(void *a, void *b, void *c)
 	bool landed = false;
 	bool gap = false;      /* samples were kept out of the ring (locked or held) */
 	float peak_g = 0;
+	uint32_t live_n = 0;
 
 	while (true) {
 		bool idle = state == CAP_IDLE;
@@ -196,11 +200,16 @@ static void sampler(void *a, void *b, void *c)
 		float g = norm3(acc);
 
 		if (idle) {
-			if (fabsf(g - 1.0f) > WAKE_DELTA_G) {
+			if (fabsf(g - 1.0f) > WAKE_DELTA_G || atomic_get(&live_on)) {
 				enter_armed();
 				run = quiet = 0;
 			}
 			continue;
+		}
+
+		if (atomic_get(&live_on) && ++live_n >= LIVE_EVERY) {
+			live_n = 0;
+			ble_publish_live(&s, state);
 		}
 
 		float spin_rpm = fabsf(sample_spin_dps(&s, imu_r.radius_m, NULL)) / 6.0f;
@@ -237,7 +246,7 @@ static void sampler(void *a, void *b, void *c)
 				gyro_max = MAX(gyro_max, fabsf(s.gyro[i] * IMU_GYRO_DPS_PER_LSB));
 			}
 			quiet = (fabsf(g - 1.0f) < QUIET_DELTA_G && gyro_max < QUIET_GYRO_DPS) ? quiet + 1 : 0;
-			if (quiet > IDLE_AFTER_S * IMU_ACTIVE_HZ) {
+			if (quiet > IDLE_AFTER_S * IMU_ACTIVE_HZ && !atomic_get(&live_on)) {
 				set_mode(IMU_MODE_IDLE);
 				set_state(CAP_IDLE);
 				break;
@@ -346,6 +355,14 @@ static void sampler(void *a, void *b, void *c)
 
 K_THREAD_STACK_DEFINE(sampler_stack, 3072);
 static struct k_thread sampler_thread;
+
+void capture_set_live(bool on)
+{
+	atomic_set(&live_on, on);
+	if (on) {
+		k_sem_give(&drdy_sem); /* wake an idle sampler now rather than at its next poll */
+	}
+}
 
 int capture_start(void)
 {

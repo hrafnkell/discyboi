@@ -95,12 +95,16 @@ bool capture_lock(struct capture_view *view);
 void capture_unlock(void);
 enum capture_state capture_state(void);
 uint32_t capture_throw_count(void);
+/* Live view on/off: while on, the IMUs stay at 960 Hz and samples go to ble_publish_live(). */
+void capture_set_live(bool on);
 
 /* ble.c */
 extern const char discy_fw_version[];  /* "0.2.0+<git commit>" */
 int ble_init(void);
 void ble_publish_result(const struct throw_result *r);
 void ble_publish_status(void);
+/* Queue one sample for the Live characteristic (sent from a thread of its own). */
+void ble_publish_live(const struct sample *s, enum capture_state state);
 
 /* calib.c: per-board calibration in flash */
 int calib_load_xz(struct xz_learn *l);
