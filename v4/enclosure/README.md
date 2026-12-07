@@ -73,6 +73,18 @@ If the mark is a raised nub rather than a dimple, the 5 mm hole clears it. The V
 2. Set `disc_inner_d` to it and re-export the jig. The default is 165 mm; driver and putter rims differ.
 3. Drop the jig into the upturned disc, push the base through its centre pocket onto the tape, and lift the jig out.
 
+## Stencil jig
+
+`stencil_jig.scad` / `stl/stencil_jig.stl`: a 90 x 90 mm plate for printing paste through a frameless **80 x 80 mm** stencil, one board at a time. The board drops into a pocket as deep as it is thick (`pcb_t`, 1.0 mm in the STL), so its top is flush with the plate and the stencil lies flat. A groove marks where the stencil goes.
+
+1. Print it flat, pocket up, at 0.2 mm layers. Check with a straightedge that a bare board sits flush. If it sits low, put a layer of tape under it.
+2. Put the board in, flat edge away from you, and lay the stencil inside the groove.
+3. Line the apertures up with the pads by eye, then tape the far edge of the stencil to the plate as a hinge.
+4. Hold the stencil down, squeegee the paste across in one firm pass at about 45°, and lift the stencil straight up.
+5. Push the board out through the hole underneath. The next board goes in the same pocket, and the hinged stencil comes down in the same place.
+
+The groove only places the stencil roughly: where the pattern sits on the stencil depends on how it was made. Do the fine alignment by eye.
+
 ## Re-generating
 
 ```sh
@@ -83,6 +95,7 @@ openscad -o stl/lid_lipo.stl  -D 'part="lid"'  -D 'battery="lipo"' discyboi_case
 openscad -o stl/jig.stl      -D 'part="jig"' -D 'disc_inner_d=165' discyboi_case.scad
 openscad -o stl/jig_dimple.stl -D 'part="jig"' -D 'jig_mode="dimple"' discyboi_case.scad
 openscad -o stl/sight.stl    -D 'part="sight"' discyboi_case.scad
+openscad -o stl/stencil_jig.stl stencil_jig.scad              # -D 'pcb_t=1.6' for a thicker board
 ```
 
 Or open `discyboi_case.scad` in OpenSCAD and use the Customizer:
